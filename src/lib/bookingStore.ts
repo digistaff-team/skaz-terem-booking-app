@@ -1,5 +1,5 @@
 import { supabase } from "@/integrations/supabase/client";
-import { Booking } from "@/types/booking";
+import { Booking, CancellationEntry } from "@/types/booking";
 import {
   syncBookingToGoogleCalendar,
   cancelBookingInGoogleCalendar,
@@ -194,6 +194,38 @@ export async function cancelBooking(id: string): Promise<CancelBookingResult> {
   return { refundMinutes: cancelled?.refund_minutes ?? 0 };
 }
 
+/** История отмен броней для админов (RPC get_recent_cancellations, миграция 11).
+ * При ошибке (в т.ч. не-админ) возвращает пустой список — секция просто не показывается. */
+export async function getRecentCancellations(limit = 30): Promise<CancellationEntry[]> {
+  const initData = getInitData();
+  if (!initData) return [];
+
+  const { data, error } = await supabase.rpc("get_recent_cancellations", {
+    p_init_data: initData,
+    p_limit: limit,
+  });
+
+  if (error) {
+    console.error("Error fetching recent cancellations:", error);
+    return [];
+  }
+
+  return ((data ?? []) as Record<string, unknown>[]).map((r) => ({
+    bookingId: String(r.booking_id),
+    roomName: String(r.room_name),
+    date: String(r.date),
+    startTime: String(r.start_time),
+    endTime: String(r.end_time),
+    title: String(r.title),
+    userName: String(r.user_name),
+    cancelledAt: String(r.cancelled_at),
+    actorFirstName: (r.actor_first_name as string) ?? undefined,
+    actorLastName: (r.actor_last_name as string) ?? undefined,
+    actorUsername: (r.actor_username as string) ?? undefined,
+    actorIsAdmin: Boolean(r.actor_is_admin),
+  }));
+}
+
 export async function getCurrentBooking(
   roomId: string
 ): Promise<{ userName: string; title: string; endTime: string } | null> {
@@ -369,6 +401,8 @@ interface BookingRow {
   created_at?: string | null;
   is_backdated?: boolean | null;
   is_cleaning?: boolean | null;
+  cancelled_at?: string | null;
+  cancelled_by?: string | null;
 }
 
 function mapRow(row: BookingRow): Booking {
@@ -387,5 +421,7 @@ function mapRow(row: BookingRow): Booking {
     createdAt: row.created_at ?? "",
     isBackdated: row.is_backdated ?? false,
     isCleaning: row.is_cleaning ?? false,
+    cancelledAt: row.cancelled_at ?? undefined,
+    cancelledBy: row.cancelled_by ?? undefined,
   };
 }

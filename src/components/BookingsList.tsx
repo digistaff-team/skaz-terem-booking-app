@@ -1,13 +1,74 @@
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
-import { getActiveBookings, cancelBooking } from "@/lib/bookingStore";
+import { getActiveBookings, cancelBooking, getRecentCancellations } from "@/lib/bookingStore";
 import { useAuth } from "@/lib/auth";
 import { toast } from "sonner";
 import { getErrorMessage } from "@/lib/utils";
 import { formatDateShort } from "@/lib/dates";
 import { parseEventTitle } from "@/lib/booking";
 import { getLockCode } from "@/lib/lockCodes";
-import { CalendarDays, Home, Trash2, KeyRound } from "lucide-react";
+import { CalendarDays, Home, Trash2, KeyRound, History } from "lucide-react";
 import { showConfirm, hapticSuccess, hapticError } from "@/lib/telegram";
+import type { CancellationEntry } from "@/types/booking";
+
+/** «01.12.2026 в 14:05» из ISO-строки. */
+function formatCancelledAt(iso: string): string {
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return iso;
+  return (
+    d.toLocaleDateString("ru-RU") +
+    " в " +
+    d.toLocaleTimeString("ru-RU", { hour: "2-digit", minute: "2-digit" })
+  );
+}
+
+function actorName(e: CancellationEntry): string {
+  const name = [e.actorFirstName, e.actorLastName].filter(Boolean).join(" ").trim();
+  return name || (e.actorUsername ? "@" + e.actorUsername : "неизвестно");
+}
+
+/** Админ-секция «История отмен»: кто и когда отменил последние брони
+ * (RPC get_recent_cancellations, миграция 11). Не-админам RPC вернёт
+ * пустой список — секция не показывается. */
+const CancellationsHistory = () => {
+  const { data: cancellations = [] } = useQuery({
+    queryKey: ["recentCancellations"],
+    queryFn: () => getRecentCancellations(30),
+    staleTime: 60_000,
+  });
+
+  if (cancellations.length === 0) return null;
+
+  return (
+    <section className="mb-6">
+      <h2 className="mb-3 flex items-center gap-2 text-lg font-semibold text-foreground">
+        <History className="h-5 w-5 text-primary" /> История отмен
+      </h2>
+      <div className="space-y-3">
+        {cancellations.map((e) => (
+          <div key={e.bookingId} className="rounded-xl border border-border bg-card p-4 text-sm">
+            <div className="flex items-start justify-between gap-2 mb-1">
+              <p className="font-semibold text-foreground">
+                {formatDateShort(e.date)}, {e.startTime} — {e.endTime}
+              </p>
+              {e.actorIsAdmin && (
+                <span className="shrink-0 rounded-full bg-primary/10 px-2 py-0.5 text-xs text-primary">
+                  админ
+                </span>
+              )}
+            </div>
+            <p className="text-muted-foreground">
+              {e.roomName} · {parseEventTitle(e.title)} · {e.userName}
+            </p>
+            <p className="mt-2 text-xs text-muted-foreground">
+              Отменено: <span className="font-medium text-foreground">{actorName(e)}</span>{" "}
+              {formatCancelledAt(e.cancelledAt)}
+            </p>
+          </div>
+        ))}
+      </div>
+    </section>
+  );
+};
 
 /** Код ключницы в карточке брони: подгружается сам, при ошибке скрывается. */
 const LockCodeRow = ({ bookingId }: { bookingId: string }) => {
@@ -91,16 +152,24 @@ const BookingsList = () => {
     );
   }
 
+  // Админ-секция показывается и при пустом списке активных броней.
   if (bookings.length === 0) {
     return (
-      <div className="rounded-xl border border-border bg-card p-6 text-center text-sm text-muted-foreground">
-        У вас пока нет активных бронирований
+      <div>
+        <div className="rounded-xl border border-border bg-card p-6 text-center text-sm text-muted-foreground">
+          У вас пока нет активных бронирований
+        </div>
+        <div className="mt-6">
+          <CancellationsHistory />
+        </div>
       </div>
     );
   }
 
   return (
-    <div className="space-y-4">
+    <div>
+      <CancellationsHistory />
+      <div className="space-y-4">
       {bookings.map((b) => (
         <div
           key={b.id}
@@ -147,6 +216,7 @@ const BookingsList = () => {
           )}
         </div>
       ))}
+      </div>
     </div>
   );
 };
